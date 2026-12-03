@@ -4,6 +4,29 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
 import { characters as showcaseChars, statsOf as showcaseStats } from './characters.js';
 
+/* ---------------- Backend (Render) sync ---------------- */
+// Same-origin on the Render host; override for GitHub Pages.
+const API_BASE = (location.host.includes('onrender.com'))
+  ? ''
+  : 'https://threed-vault-server.onrender.com';
+
+async function fetchServerModels() {
+  try {
+    const res = await fetch(`${API_BASE}/api/models`);
+    if (!res.ok) return [];
+    const data = await res.json();
+    return data.models || [];
+  } catch {
+    return []; // offline / not deployed
+  }
+}
+
+async function fetchModelBlob(url) {
+  const res = await fetch(`${API_BASE}${url}`);
+  if (!res.ok) throw new Error('HTTP ' + res.status);
+  return await res.blob();
+}
+
 /* ---------------- IndexedDB storage ---------------- */
 const DB_NAME = '3d-vault', DB_VER = 1, STORE = 'models';
 let db;
@@ -214,8 +237,24 @@ async function renderLibrary() {
     const mdl = { id: 'sc_' + key, kind: 'showcase', name: def.name, ext: 'showcase', stats: st, buildKey: key };
     grid.appendChild(buildCard(mdl));
   }
-  // Uploaded models section
+  // Server-backed models (from Render backend)
+  const serverModels = await fetchServerModels();
+  for (const sm of serverModels) {
+    try {
+      const blob = await fetchModelBlob(sm.url);
+      const gltf = await loadModel(blob, extOf(sm.name));
+      const stats = analyzeScene(gltf.scene);
+      stats.hasAnimations = (gltf.animations && gltf.animations.length) > 0;
+      const mdl = { id: 'svr_' + sm.id, kind: 'server', name: sm.name, ext: extOf(sm.name), blob, stats };
+      models.push(mdl);
+      grid.appendChild(buildCard(mdl));
+    } catch {
+      // skip unreadable server model
+    }
+  }
+  // Locally uploaded models section
   for (const mdl of models) {
+    if (mdl.kind === 'server') continue;
     grid.appendChild(buildCard(mdl));
   }
   empty.classList.toggle('hidden', true);
@@ -364,7 +403,7 @@ function buildPanel(mdl) {
       <h3>Actions</h3>
       <div class="actions">
         <button class="btn primary" id="dl-btn">Download .glb</button>
-        ${mdl.kind === 'showcase' ? '' : '<button class="btn danger" id="del-btn">Delete</button>'}
+        ${(mdl.kind === 'showcase' || mdl.kind === 'server') ? '' : '<button class="btn danger" id="del-btn">Delete</button>'}
       </div>
     </div>
   `;
