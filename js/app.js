@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { OBJLoader } from 'three/addons/loaders/OBJLoader.js';
+import { characters as showcaseChars, statsOf as showcaseStats } from './characters.js';
 
 /* ---------------- IndexedDB storage ---------------- */
 const DB_NAME = '3d-vault', DB_VER = 1, STORE = 'models';
@@ -158,29 +159,66 @@ const grid = $('#grid'), empty = $('#empty-state'), lib = $('#library'), det = $
 let models = [];
 let viewerState = null;
 
+function buildCard(mdl) {
+  const card = document.createElement('div');
+  card.className = 'card';
+  const thumb = document.createElement('div');
+  thumb.className = 'card-thumb';
+  const label = document.createElement('span');
+  label.className = 'card-badge';
+  label.textContent = mdl.kind === 'showcase' ? 'built-in' : mdl.ext;
+  thumb.appendChild(label);
+  const name = document.createElement('div'); name.className='card-name'; name.textContent = mdl.name;
+  const meta = document.createElement('div'); meta.className='card-meta';
+  meta.textContent = `${fmt(mdl.stats.triangles)} tris · ${fmt(mdl.stats.vertices)} verts`;
+  card.append(thumb, name, meta);
+  const c = document.createElement('canvas'); c.width=220; c.height=220; thumb.appendChild(c);
+  if (mdl.kind === 'showcase') renderThumbShowcase(c, mdl.buildKey, mdl.stats);
+  else renderThumb(c, mdl.blob, mdl.ext, mdl.stats);
+  card.onclick = () => openDetail(mdl.id);
+  return card;
+}
+
+function renderThumbShowcase(canvas, buildKey, stats) {
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+  const scene = new THREE.Scene();
+  scene.background = new THREE.Color(0x161624);
+  const cam = new THREE.PerspectiveCamera(40, 1, 0.1, 100);
+  cam.position.set(2,1.6,2.6);
+  scene.add(new THREE.AmbientLight(0x8890c0, 0.8));
+  const dl = new THREE.DirectionalLight(0xffffff, 1); dl.position.set(3,5,4); scene.add(dl);
+  const pl = new THREE.PointLight(0x7c8cf8, 0.8, 8); pl.position.set(-2,2,2); scene.add(pl);
+  const ring = new THREE.Mesh(new THREE.TorusGeometry(1, 0.02, 4, 32), new THREE.MeshBasicMaterial({ color:0x3a3a55, transparent:true, opacity:0.4 }));
+  ring.rotation.x = Math.PI/2; ring.position.y = -0.95; scene.add(ring);
+
+  const grp = showcaseChars[buildKey].build();
+  const box = new THREE.Box3().setFromObject(grp);
+  const size = box.getSize(new THREE.Vector3());
+  const maxd = Math.max(size.x, size.y, size.z) || 1;
+  const center = box.getCenter(new THREE.Vector3());
+  grp.position.sub(center);
+  const s = 1.6 / maxd;
+  grp.scale.setScalar(s);
+  grp.position.y += -center.y * s;
+  grp.rotation.y = 0.6;
+  scene.add(grp);
+  renderer.render(scene, cam);
+}
+
 async function renderLibrary() {
   models = await dbAll();
   grid.innerHTML = '';
-  empty.classList.toggle('hidden', models.length > 0);
-  for (const mdl of models) {
-    const card = document.createElement('div');
-    card.className = 'card';
-    const thumb = document.createElement('div');
-    thumb.className = 'card-thumb';
-    const label = document.createElement('span');
-    label.className = 'card-badge';
-    label.textContent = mdl.ext;
-    thumb.appendChild(label);
-    const name = document.createElement('div'); name.className='card-name'; name.textContent = mdl.name;
-    const meta = document.createElement('div'); meta.className='card-meta';
-    meta.textContent = `${fmt(mdl.stats.triangles)} tris · ${fmt(mdl.stats.vertices)} verts`;
-    card.append(thumb, name, meta);
-    // thumbnail render
-    const c = document.createElement('canvas'); c.width=220; c.height=220; thumb.appendChild(c);
-    renderThumb(c, mdl.blob, mdl.ext, mdl.stats);
-    card.onclick = () => openDetail(mdl.id);
-    grid.appendChild(card);
+  // Showcase section (built-in high-poly characters)
+  for (const [key, def] of Object.entries(showcaseChars)) {
+    const st = showcaseStats(def.build());
+    const mdl = { id: 'sc_' + key, kind: 'showcase', name: def.name, ext: 'showcase', stats: st, buildKey: key };
+    grid.appendChild(buildCard(mdl));
   }
+  // Uploaded models section
+  for (const mdl of models) {
+    grid.appendChild(buildCard(mdl));
+  }
+  empty.classList.toggle('hidden', true);
 }
 
 function renderThumb(canvas, blob, ext, stats) {
@@ -256,7 +294,11 @@ function buildViewer(mdl) {
   controls.enableDamping = true; controls.dampingFactor = 0.08;
   controls.minDistance = 0.5; controls.maxDistance = 20;
 
-  loadModel(mdl.blob, mdl.ext).then(({ scene: objs, animations }) => {
+  const loadPromise = mdl.kind === 'showcase'
+    ? Promise.resolve({ scene: showcaseChars[mdl.buildKey].build(), animations: [] })
+    : loadModel(mdl.blob, mdl.ext);
+
+  loadPromise.then(({ scene: objs, animations }) => {
     const box = new THREE.Box3().setFromObject(objs);
     const size = box.getSize(new THREE.Vector3());
     const maxd = Math.max(size.x, size.y, size.z) || 1;
@@ -264,6 +306,7 @@ function buildViewer(mdl) {
     objs.position.sub(center);
     const s = 1.7 / maxd;
     objs.scale.setScalar(s);
+    objs.position.y += -center.y * s;
     scene.add(objs);
     if (animations && animations.length) {
       const mixer = new THREE.AnimationMixer(objs);
@@ -321,15 +364,32 @@ function buildPanel(mdl) {
       <h3>Actions</h3>
       <div class="actions">
         <button class="btn primary" id="dl-btn">Download .glb</button>
-        <button class="btn danger" id="del-btn">Delete</button>
+        ${mdl.kind === 'showcase' ? '' : '<button class="btn danger" id="del-btn">Delete</button>'}
       </div>
     </div>
   `;
-  $('#del-btn').onclick = async () => {
+  const delBtn = $('#del-btn');
+  if (delBtn) delBtn.onclick = async () => {
     if (!confirm('Delete this model from the vault?')) return;
     await dbDel(mdl.id); toast('Model deleted'); showLibrary(); renderLibrary();
   };
   $('#dl-btn').onclick = () => {
+    if (mdl.kind === 'showcase') {
+      // export built-in character to GLB
+      import('./vendor/three/addons/exporters/GLTFExporter.js').then(({ GLTFExporter }) => {
+        const grp = showcaseChars[mdl.buildKey].build();
+        const exporter = new GLTFExporter();
+        exporter.parse(grp, gltf => {
+          const blob = new Blob([gltf], { type: 'model/gltf-binary' });
+          const a = document.createElement('a');
+          a.href = URL.createObjectURL(blob);
+          a.download = mdl.name.toLowerCase().replace(/[^a-z0-9]+/g, '-') + '.glb';
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+        }, err => toast('Export failed: ' + err.message), { binary: true });
+      });
+      return;
+    }
     const a = document.createElement('a');
     a.href = URL.createObjectURL(mdl.blob);
     a.download = mdl.name;
